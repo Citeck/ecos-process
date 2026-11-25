@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component
 import ru.citeck.ecos.process.domain.bpmn.engine.camunda.impl.aitask.AiTaskParseListener
 import ru.citeck.ecos.process.domain.bpmn.engine.camunda.impl.events.listener.BpmnElementsEventsParseListener
 import ru.citeck.ecos.process.domain.bpmn.engine.camunda.impl.script.ScriptTaskParseListener
+import ru.citeck.ecos.process.domain.bpmn.engine.camunda.impl.script.SequenceFlowConditionParseListener
 import ru.citeck.ecos.process.domain.bpmn.engine.camunda.impl.task.listener.TaskVariablesParseListener
 import ru.citeck.ecos.process.domain.bpmn.engine.camunda.impl.usertask.UserTaskAssignParseListener
 import ru.citeck.ecos.process.domain.bpmn.engine.camunda.impl.usertask.UserTaskAttsSyncParseListener
@@ -19,7 +20,8 @@ class EcosCamundaParseListenerPlugin(
     private val taskParseListener: TaskVariablesParseListener,
     private val taskAttsSyncParseListener: UserTaskAttsSyncParseListener,
     private val aiTaskParseListener: AiTaskParseListener,
-    private val scriptTaskParseListener: ScriptTaskParseListener
+    private val scriptTaskParseListener: ScriptTaskParseListener,
+    private val sequenceFlowConditionParseListener: SequenceFlowConditionParseListener
 ) : AbstractProcessEnginePlugin() {
 
     override fun preInit(processEngineConfiguration: ProcessEngineConfigurationImpl) {
@@ -32,6 +34,7 @@ class EcosCamundaParseListenerPlugin(
         listeners.add(taskAttsSyncParseListener)
         listeners.add(aiTaskParseListener)
         listeners.add(scriptTaskParseListener)
+        listeners.add(sequenceFlowConditionParseListener)
 
         processEngineConfiguration.customPreBPMNParseListeners = listeners
     }

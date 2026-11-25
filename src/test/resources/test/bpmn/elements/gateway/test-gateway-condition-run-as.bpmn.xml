@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<bpmn:definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:ecos="http://www.citeck.ru/ecos/bpmn/1.0"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  id="Definitions_cond_run_as"
+                  name=""
+                  targetNamespace="http://bpmn.io/schema/bpmn"
+                  exporter="bpmn-js"
+                  exporterVersion="8.2.0"
+                  ecos:name_ml="{}"
+                  ecos:formRef=""
+                  ecos:enabled="true"
+                  ecos:autoStartEnabled="false"
+                  ecos:processDefId="test-gateway-condition-run-as"
+                  ecos:ecosType="">
+    <bpmn:process isExecutable="true" id="test-gateway-condition-run-as">
+        <bpmn:startEvent name="" id="start" ecos:name_ml="{}">
+            <bpmn:outgoing>flow_start_gw</bpmn:outgoing>
+        </bpmn:startEvent>
+        <bpmn:sequenceFlow sourceRef="start" targetRef="gw_top" name="" id="flow_start_gw"
+                           ecos:conditionConfig="{&quot;fn&quot;:&quot;&quot;,&quot;expression&quot;:&quot;&quot;,&quot;outcome&quot;:&quot;&quot;}"
+                           ecos:conditionType="NONE"/>
+        <bpmn:exclusiveGateway default="flow_top_default" name="" id="gw_top" ecos:name_ml="{}">
+            <bpmn:incoming>flow_start_gw</bpmn:incoming>
+            <bpmn:outgoing>flow_top_script</bpmn:outgoing>
+            <bpmn:outgoing>flow_top_default</bpmn:outgoing>
+        </bpmn:exclusiveGateway>
+        <bpmn:sequenceFlow sourceRef="gw_top" targetRef="sub_nested" name="" id="flow_top_script"
+                           ecos:conditionConfig="{&quot;fn&quot;:&quot;document.load('topProbe?str') === 'allowed'&quot;,&quot;expression&quot;:&quot;&quot;,&quot;outcome&quot;:&quot;&quot;}"
+                           ecos:conditionType="SCRIPT"/>
+        <bpmn:sequenceFlow sourceRef="gw_top" targetRef="end_top_fallback" name="" id="flow_top_default"
+                           ecos:conditionConfig="{&quot;fn&quot;:&quot;&quot;,&quot;expression&quot;:&quot;&quot;,&quot;outcome&quot;:&quot;&quot;}"
+                           ecos:conditionType="NONE"/>
+        <bpmn:endEvent name="" id="end_top_fallback" ecos:name_ml="{}">
+            <bpmn:incoming>flow_top_default</bpmn:incoming>
+        </bpmn:endEvent>
+        <bpmn:subProcess name="" id="sub_nested" ecos:name_ml="{}">
+            <bpmn:incoming>flow_top_script</bpmn:incoming>
+            <bpmn:outgoing>flow_sub_end</bpmn:outgoing>
+            <bpmn:startEvent name="" id="sub_start" ecos:name_ml="{}">
+                <bpmn:outgoing>flow_sub_start_gw</bpmn:outgoing>
+            </bpmn:startEvent>
+            <bpmn:sequenceFlow sourceRef="sub_start" targetRef="gw_sub" name="" id="flow_sub_start_gw"
+                               ecos:conditionConfig="{&quot;fn&quot;:&quot;&quot;,&quot;expression&quot;:&quot;&quot;,&quot;outcome&quot;:&quot;&quot;}"
+                               ecos:conditionType="NONE"/>
+            <bpmn:exclusiveGateway default="flow_sub_default" name="" id="gw_sub" ecos:name_ml="{}">
+                <bpmn:incoming>flow_sub_start_gw</bpmn:incoming>
+                <bpmn:outgoing>flow_sub_script</bpmn:outgoing>
+                <bpmn:outgoing>flow_sub_default</bpmn:outgoing>
+            </bpmn:exclusiveGateway>
+            <bpmn:sequenceFlow sourceRef="gw_sub" targetRef="end_sub_ok" name="" id="flow_sub_script"
+                               ecos:conditionConfig="{&quot;fn&quot;:&quot;document.load('subProbe?str') === 'allowed'&quot;,&quot;expression&quot;:&quot;&quot;,&quot;outcome&quot;:&quot;&quot;}"
+                               ecos:conditionType="SCRIPT"/>
+            <bpmn:sequenceFlow sourceRef="gw_sub" targetRef="end_sub_fallback" name="" id="flow_sub_default"
+                               ecos:conditionConfig="{&quot;fn&quot;:&quot;&quot;,&quot;expression&quot;:&quot;&quot;,&quot;outcome&quot;:&quot;&quot;}"
+                               ecos:conditionType="NONE"/>
+            <bpmn:endEvent name="" id="end_sub_ok" ecos:name_ml="{}">
+                <bpmn:incoming>flow_sub_script</bpmn:incoming>
+            </bpmn:endEvent>
+            <bpmn:endEvent name="" id="end_sub_fallback" ecos:name_ml="{}">
+                <bpmn:incoming>flow_sub_default</bpmn:incoming>
+            </bpmn:endEvent>
+        </bpmn:subProcess>
+        <bpmn:sequenceFlow sourceRef="sub_nested" targetRef="end_ok" name="" id="flow_sub_end"
+                           ecos:conditionConfig="{&quot;fn&quot;:&quot;&quot;,&quot;expression&quot;:&quot;&quot;,&quot;outcome&quot;:&quot;&quot;}"
+                           ecos:conditionType="NONE"/>
+        <bpmn:endEvent name="" id="end_ok" ecos:name_ml="{}">
+            <bpmn:incoming>flow_sub_end</bpmn:incoming>
+        </bpmn:endEvent>
+    </bpmn:process>
+</bpmn:definitions>
