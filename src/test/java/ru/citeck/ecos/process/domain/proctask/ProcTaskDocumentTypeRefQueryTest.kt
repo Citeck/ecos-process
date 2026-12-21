@@ -149,7 +149,7 @@ class ProcTaskDocumentTypeRefQueryTest {
 
     @Test
     fun `empty language with no predicate falls back to alwaysTrue`() {
-        // VoidPredicate (alwaysTrue) returns empty for non-admin users
+        // VoidPredicate (alwaysTrue) returns only tasks accessible to the current user
         val found = AuthContext.runAsFull(TEST_USER) {
             val query = RecordsQuery.create {
                 withSourceId(ProcTaskRecords.ID)
@@ -159,7 +159,19 @@ class ProcTaskDocumentTypeRefQueryTest {
             }
             recordsService.query(query).getRecords()
         }
-        assertThat(found).isEmpty()
+        assertThat(found).hasSize(3)
+
+        // Stranger with no access gets empty result
+        val strangerFound = AuthContext.runAsFull("stranger") {
+            val query = RecordsQuery.create {
+                withSourceId(ProcTaskRecords.ID)
+                withLanguage("")
+                withQuery(DataValue.createObj())
+                withPage(QueryPage(10_000, 0, null))
+            }
+            recordsService.query(query).getRecords()
+        }
+        assertThat(strangerFound).isEmpty()
 
         // Admin users get all tasks with alwaysTrue predicate
         val adminFound = AuthContext.runAsSystem {
@@ -172,6 +184,35 @@ class ProcTaskDocumentTypeRefQueryTest {
             recordsService.query(query).getRecords()
         }
         assertThat(adminFound).hasSize(3)
+    }
+
+    @Test
+    fun `documentTypeRef IN filter supports array of refs and empty array returns empty`() {
+        val found = AuthContext.runAsFull(TEST_USER) {
+            helper.queryTasks(
+                Predicates.and(
+                    Predicates.eq(ProcTaskSqlQueryBuilder.ATT_ACTOR, ATT_CURRENT_USER_WITH_AUTH),
+                    Predicates.inVals(
+                        ProcTaskSqlQueryBuilder.ATT_DOCUMENT_TYPE_REF,
+                        listOf("emodel/type@contract", "emodel/type@invoice")
+                    )
+                )
+            )
+        }
+
+        assertThat(found).hasSize(2)
+        assertThat(getDocIdsFromTasks(found)).containsExactlyInAnyOrder("doc1", "doc2")
+
+        val emptyRes = AuthContext.runAsFull(TEST_USER) {
+            helper.queryTasks(
+                Predicates.and(
+                    Predicates.eq(ProcTaskSqlQueryBuilder.ATT_ACTOR, ATT_CURRENT_USER_WITH_AUTH),
+                    Predicates.inVals(ProcTaskSqlQueryBuilder.ATT_DOCUMENT_TYPE_REF, emptyList<String>())
+                )
+            )
+        }
+
+        assertThat(emptyRes).isEmpty()
     }
 
     private fun createProcessWithDocumentType(docId: String, documentType: String) {

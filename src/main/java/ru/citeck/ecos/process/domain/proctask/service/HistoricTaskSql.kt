@@ -83,7 +83,7 @@ class HistoricTaskLoader(
                 "WHERE (v.STATE_ IS NULL OR v.STATE_ <> 'DELETED') AND v.PROC_INST_ID_ = #{process} " +
                 "AND ((v.TASK_ID_ = #{task} AND (v.NAME_ IN ('nameMl','taskComment','lastComment','completedBy') " +
                 "OR LEFT(v.NAME_, 5) = '_doc_')) OR (v.TASK_ID_ IS NULL AND v.EXECUTION_ID_ = #{process} " +
-                "AND v.NAME_ IN ('documentRef','documentType')))",
+                "AND v.NAME_ IN ('documentRef','mainDocumentRef','documentType')))",
             params
         ) { result ->
             val name = result.getString("NAME_")
@@ -92,7 +92,7 @@ class HistoricTaskLoader(
                 name in setOf("nameMl", "taskComment", "lastComment", "completedBy") ||
                     (name.startsWith("_doc_") && syncService.getTaskSyncAttribute(name) != null)
             } else {
-                name in setOf("documentRef", "documentType")
+                name in setOf("documentRef", "mainDocumentRef", "documentType")
             }
             if (!permitted) return@query null
             val value = when (result.getString("VAR_TYPE_")) {

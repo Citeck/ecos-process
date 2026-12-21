@@ -7,6 +7,7 @@ import ru.citeck.ecos.process.domain.proctask.attssync.ProcTaskAttsSyncService
 import ru.citeck.ecos.process.domain.proctask.converter.TaskConverter
 import ru.citeck.ecos.process.domain.proctask.service.HistoricTaskQueryBuilder
 import ru.citeck.ecos.process.domain.proctask.service.ProcHistoricTaskService
+import ru.citeck.ecos.process.domain.proctask.service.ProcTaskAccessService
 import ru.citeck.ecos.records2.predicate.PredicateService
 import ru.citeck.ecos.records2.predicate.model.Predicate
 import ru.citeck.ecos.records2.predicate.model.Predicates
@@ -29,6 +30,7 @@ class ProcHistoricTaskRecords(
     private val syncService: ProcTaskAttsSyncService,
     private val authoritiesApi: EcosAuthoritiesApi,
     private val procHistoricTaskService: ProcHistoricTaskService,
+    private val procTaskAccessService: ProcTaskAccessService,
     private val taskConverter: TaskConverter,
     private val procTaskRecords: ProcTaskRecords
 ) : AbstractRecordsDao(),
@@ -74,8 +76,14 @@ class ProcHistoricTaskRecords(
 
         val result: List<ProcTaskRecords.ProcTaskRecord?>
         val time = measureTimeMillis {
-            result = procHistoricTaskService.getHistoricTasksByIds(recordIds).map {
-                it?.let { historicTask -> taskConverter.toRecord(historicTask, procTaskRecords) }
+            val historicTasks = procHistoricTaskService.getHistoricTasksByIds(recordIds)
+            val readableIds = procTaskAccessService
+                .filterReadableTasks(historicTasks.filterNotNull())
+                .mapTo(HashSet()) { it.id }
+
+            result = historicTasks.map {
+                it?.takeIf { dto -> dto.id in readableIds }
+                    ?.let { historicTask -> taskConverter.toRecord(historicTask, procTaskRecords) }
             }
         }
 

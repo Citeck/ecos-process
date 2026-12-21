@@ -7,6 +7,7 @@ import org.camunda.bpm.engine.impl.cfg.ProcessEngineConfigurationImpl
 import org.camunda.bpm.engine.impl.persistence.entity.TaskEntity
 import org.springframework.stereotype.Service
 import ru.citeck.ecos.context.lib.auth.AuthContext
+import ru.citeck.ecos.context.lib.auth.AuthRole
 import ru.citeck.ecos.data.sql.records.utils.DbDateUtils
 import ru.citeck.ecos.data.sql.repo.find.DbFindRes
 import ru.citeck.ecos.model.lib.attributes.dto.AttributeType
@@ -27,12 +28,10 @@ import ru.citeck.ecos.process.domain.proctask.dto.ProcTaskDto
 import ru.citeck.ecos.process.domain.proctask.dto.getComment
 import ru.citeck.ecos.process.domain.proctask.service.ProcTaskSqlQueryBuilder.Companion.ATT_DOCUMENT_TYPE
 import ru.citeck.ecos.process.domain.proctask.service.ProcTaskSqlQueryBuilder.Companion.ATT_DOCUMENT_TYPE_REF
-import ru.citeck.ecos.records2.predicate.PredicateService
 import ru.citeck.ecos.records2.predicate.PredicateUtils
 import ru.citeck.ecos.records2.predicate.model.*
 import ru.citeck.ecos.records3.RecordsService
 import ru.citeck.ecos.records3.record.dao.query.dto.query.QueryPage
-import ru.citeck.ecos.records3.record.dao.query.dto.query.RecordsQuery
 import ru.citeck.ecos.records3.record.dao.query.dto.query.SortBy
 import ru.citeck.ecos.txn.lib.TxnContext
 import ru.citeck.ecos.webapp.api.authority.EcosAuthoritiesApi
@@ -53,6 +52,7 @@ class ProcTaskServiceImpl(
     private val procTaskAttsSyncService: ProcTaskAttsSyncService,
     private val taskConverter: TaskConverter,
     private val taskActorsUtils: TaskActorsUtils,
+    private val procTaskAccessService: ProcTaskAccessService,
     private val processEngineConfiguration: ProcessEngineConfigurationImpl,
     private val bpmnElementConverter: BpmnElementConverter,
     private val bpmnEventEmitter: BpmnEventEmitter
@@ -71,10 +71,15 @@ class ProcTaskServiceImpl(
         sortBy: List<SortBy>,
         page: QueryPage
     ): DbFindRes<String> {
-        val managerToActorsPredicate = PredicateUtils.mapValuePredicates(predicate, {
-            if (it.getAttribute() == "actorManager") {
+        val securedPredicate = procTaskAccessService.applySearchAccessFilter(predicate)
+        if (PredicateUtils.isAlwaysFalse(securedPredicate)) {
+            return DbFindRes.empty()
+        }
+
+        val managerToActorsPredicate = PredicateUtils.mapValuePredicates(securedPredicate, {
+            if (it.getAttribute() == ProcTaskAccessService.ATT_ACTOR_MANAGER) {
                 val manager = it.getValue().asText()
-                val subordinates = getAllSubordinates(manager)
+                val subordinates = procTaskAccessService.getAllSubordinates(manager)
                 if (subordinates.isNotEmpty()) {
                     Predicates.inVals("actor", subordinates)
                 } else {
@@ -121,6 +126,10 @@ class ProcTaskServiceImpl(
                     actor = AuthContext.getCurrentUser()
                 }
 
+                if (!AuthContext.isRunAsSystemOrAdmin() && actor != AuthContext.getCurrentUser()) {
+                    return@mapValuePredicates it
+                }
+
                 val delegations: List<AuthDelegation>
                 val delegationsGetTime = measureTimeMillis {
                     delegations = delegationService.getActiveAuthDelegations(actor, emptyList())
@@ -130,11 +139,18 @@ class ProcTaskServiceImpl(
                     val actorsVariants = mutableListOf<Predicate>()
                     actorsVariants.add(it)
                     delegations.forEach { delegation ->
+                        val delegatedAuthorities = delegation.delegatedAuthorities
+                            .map { auth -> authoritiesApi.getAuthorityName(auth) }
+                            .filter { auth -> auth.isNotBlank() && !auth.startsWith(AuthRole.PREFIX) }
+                            .distinct()
+                        if (delegatedAuthorities.isEmpty()) {
+                            return@forEach
+                        }
                         val delegationConditions = mutableListOf<Predicate>()
                         delegationConditions.add(
                             Predicates.`in`(
                                 ProcTaskSqlQueryBuilder.ATT_ACTORS,
-                                delegation.delegatedAuthorities
+                                delegatedAuthorities
                             )
                         )
                         if (delegation.delegatedTypes.isNotEmpty()) {
@@ -148,7 +164,11 @@ class ProcTaskServiceImpl(
                         }
                         actorsVariants.add(AndPredicate.of(delegationConditions))
                     }
-                    OrPredicate.of(actorsVariants)
+                    if (actorsVariants.size > 1) {
+                        OrPredicate.of(actorsVariants)
+                    } else {
+                        it
+                    }
                 } else {
                     it
                 }
@@ -157,9 +177,6 @@ class ProcTaskServiceImpl(
             }
         } ?: VoidPredicate.INSTANCE
 
-        if (predicate is VoidPredicate && !AuthContext.isRunAsSystemOrAdmin()) {
-            return DbFindRes.empty()
-        }
         if (PredicateUtils.isAlwaysFalse(preparedPredicate)) {
             return DbFindRes.empty()
         }
@@ -513,34 +530,6 @@ class ProcTaskServiceImpl(
         camundaTaskService.removeVariableLocal(taskId, BPMN_TASK_CANDIDATES_GROUP_ORIGINAL)
     }
 
-    private fun getAllSubordinates(manager: String, results: MutableSet<String> = LinkedHashSet()): Set<String> {
-        val subordinates = getSubordinatesList(manager)
-        if (subordinates.isNotEmpty()) {
-            results.addAll(subordinates)
-            for (subordinate in subordinates) {
-                getAllSubordinates("emodel/person@$subordinate", results)
-            }
-        }
-        return results
-    }
-
-    private fun getSubordinatesList(manager: String): Collection<String> {
-        val managerId = if (manager == "\$CURRENT") {
-            authoritiesApi.getPersonRef(AuthContext.getCurrentUser())
-        } else {
-            EntityRef.valueOf(manager)
-        }
-
-        return recordsService.query(
-            RecordsQuery.create {
-                withSourceId("emodel/person")
-                withLanguage(PredicateService.LANGUAGE_PREDICATE)
-                withQuery(Predicates.eq("manager", managerId))
-                withMaxItems(300)
-            }
-        ).getRecords().map { it.getLocalId() }
-    }
-
     private fun Predicate.transformDocumentTypeRefToDocumentTypeAtt(): Predicate {
         var predicate = PredicateUtils.mapAttributePredicates(this) {
             if (it.getAttribute() == ATT_DOCUMENT_TYPE_REF) {
@@ -551,7 +540,29 @@ class ProcTaskServiceImpl(
 
         predicate = PredicateUtils.mapValuePredicates(predicate) {
             if (it.getAttribute() == ATT_DOCUMENT_TYPE) {
-                it.setValue(EntityRef.valueOf(it.getValue().asText()).getLocalId())
+                val value = it.getValue()
+                if (value.isNull()) {
+                    return@mapValuePredicates if (it.getType() == ValuePredicate.Type.EQ) {
+                        Predicates.empty(ATT_DOCUMENT_TYPE)
+                    } else {
+                        Predicates.alwaysFalse()
+                    }
+                }
+                if (value.isTextual()) {
+                    it.setValue(EntityRef.valueOf(value.asText()).getLocalId())
+                } else if (value.isArray()) {
+                    val normalized = value.mapNotNull { elem ->
+                        if (elem.isTextual() && elem.asText().isNotBlank()) {
+                            EntityRef.valueOf(elem.asText()).getLocalId().takeIf { id -> id.isNotBlank() }
+                        } else {
+                            null
+                        }
+                    }
+                    if (normalized.isEmpty()) {
+                        return@mapValuePredicates Predicates.alwaysFalse()
+                    }
+                    it.setValue(normalized)
+                }
                 val type = when (it.getType()) {
                     ValuePredicate.Type.CONTAINS,
                     ValuePredicate.Type.LIKE -> ValuePredicate.Type.EQ

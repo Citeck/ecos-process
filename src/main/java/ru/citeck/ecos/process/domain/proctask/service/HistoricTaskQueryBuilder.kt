@@ -312,6 +312,9 @@ class HistoricTaskQueryBuilder(
 
     fun select(predicate: Predicate, sorting: List<SortBy>, skipCount: Int, maxItems: Int): DbFindRes<String> {
         require(skipCount >= 0) { "Historic task skipCount must be nonnegative" }
+        if (!AuthContext.isRunAsSystem() && AuthContext.getCurrentUser().isBlank()) {
+            return DbFindRes.empty()
+        }
         params.clear()
         val user = compile(predicate)
         val actor = if (AuthContext.isRunAsSystem()) "TRUE" else compile(Predicates.eq("completedBy", AuthContext.getCurrentUser()))

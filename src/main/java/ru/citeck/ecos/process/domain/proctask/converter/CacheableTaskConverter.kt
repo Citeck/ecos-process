@@ -17,6 +17,7 @@ import ru.citeck.ecos.process.domain.proctask.config.PROC_HISTORIC_TASKS_DTO_CON
 import ru.citeck.ecos.process.domain.proctask.config.PROC_TASKS_DTO_CONVERTER_CACHE_KEY
 import ru.citeck.ecos.process.domain.proctask.dto.ProcTaskDto
 import ru.citeck.ecos.process.domain.proctask.service.HistoricTaskLoader
+import ru.citeck.ecos.process.domain.proctask.service.ProcTaskSqlQueryBuilder.Companion.ATT_MAIN_DOCUMENT_REF
 import ru.citeck.ecos.webapp.api.authority.EcosAuthoritiesApi
 import ru.citeck.ecos.webapp.api.constants.AppName
 import ru.citeck.ecos.webapp.api.entity.EntityRef
@@ -35,12 +36,12 @@ class CacheableTaskConverter(
         private val log = KotlinLogging.logger {}
     }
 
-    @CacheEvict(cacheNames = [PROC_TASKS_DTO_CONVERTER_CACHE_KEY], key = "#taskId")
+    @CacheEvict(cacheNames = [PROC_TASKS_DTO_CONVERTER_CACHE_KEY], key = "'v2:' + #taskId")
     fun removeFromActualTaskCache(taskId: String) {
         log.debug { "CacheableTaskConverter remove from cache taskId=$taskId" }
     }
 
-    @Cacheable(cacheNames = [PROC_TASKS_DTO_CONVERTER_CACHE_KEY], key = "#task.id")
+    @Cacheable(cacheNames = [PROC_TASKS_DTO_CONVERTER_CACHE_KEY], key = "'v2:' + #task.id")
     fun convertTask(task: Task): ProcTaskDto {
         return convertTaskUncached(task)
     }
@@ -82,6 +83,9 @@ class CacheableTaskConverter(
                 documentRef = variables[BPMN_DOCUMENT_REF]?.let {
                     EntityRef.valueOf(it.toString())
                 } ?: EntityRef.EMPTY,
+                mainDocumentRef = variables[ATT_MAIN_DOCUMENT_REF]?.let {
+                    EntityRef.valueOf(it.toString())
+                } ?: EntityRef.EMPTY,
                 documentType = variables[BPMN_DOCUMENT_TYPE] as? String,
                 documentTypeRef = variables[BPMN_DOCUMENT_TYPE]?.let {
                     EntityRef.create(AppName.EMODEL, "type", it.toString())
@@ -90,6 +94,7 @@ class CacheableTaskConverter(
                 followUpDate = followUpDate?.toInstant(),
                 lastComment = localVariables[BPMN_LAST_COMMENT_LOCAL] as? String,
                 created = createTime.toInstant(),
+                lastUpdated = lastUpdated?.toInstant(),
                 assignee = authorityService.getAuthorityRef(assignee),
                 sender = authorityService.getAuthorityRef(sender),
                 owner = authorityService.getAuthorityRef(owner),
@@ -112,12 +117,13 @@ class CacheableTaskConverter(
         }
     }
 
-    @Cacheable(cacheNames = [PROC_HISTORIC_TASKS_DTO_CONVERTER_CACHE_KEY], key = "#task.id")
+    @Cacheable(cacheNames = [PROC_HISTORIC_TASKS_DTO_CONVERTER_CACHE_KEY], key = "'v2:' + #task.id")
     fun convertHistoricTask(task: HistoricTaskInstance): ProcTaskDto {
         with(task) {
             val (process, local) = historicTaskLoader.variables(task)
             val nameMl = local[BPMN_NAME_ML]?.let { Json.mapper.convert(it, MLText::class.java) } ?: MLText(name)
             val documentRef = EntityRef.valueOf(process[BPMN_DOCUMENT_REF]?.toString())
+            val mainDocumentRef = EntityRef.valueOf(process[ATT_MAIN_DOCUMENT_REF]?.toString())
             val documentType = process[BPMN_DOCUMENT_TYPE] as? String
             val snapshots = local.filterKeys { it.startsWith("_doc_") }
 
@@ -126,6 +132,7 @@ class CacheableTaskConverter(
                 priority = priority,
                 name = nameMl,
                 documentRef = documentRef,
+                mainDocumentRef = mainDocumentRef,
                 created = startTime.toInstant(),
                 ended = endTime?.toInstant(),
                 durationInMillis = durationInMillis,

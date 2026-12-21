@@ -31,6 +31,7 @@ class ProcTaskDeletedTaskQueryTest {
         procTaskAttsSyncService = mock(),
         taskConverter = taskConverter,
         taskActorsUtils = mock(),
+        procTaskAccessService = mock(),
         processEngineConfiguration = mock(),
         bpmnElementConverter = mock(),
         bpmnEventEmitter = mock()

@@ -7,6 +7,7 @@ import ru.citeck.ecos.commons.data.DataValue
 import ru.citeck.ecos.commons.data.MLText
 import ru.citeck.ecos.context.lib.auth.AuthContext
 import ru.citeck.ecos.model.lib.attributes.dto.AttributeType
+import ru.citeck.ecos.model.lib.permissions.dto.PermissionType
 import ru.citeck.ecos.model.lib.utils.ModelUtils
 import ru.citeck.ecos.process.domain.bpmn.DOCUMENT_FIELD_PREFIX
 import ru.citeck.ecos.process.domain.bpmn.SYS_VAR_PREFIX
@@ -65,6 +66,7 @@ class ProcTaskRecords(
     private val procTaskOwnership: ProcTaskOwnership,
     private val ecosAuthoritiesApi: EcosAuthoritiesApi,
     private val taskActorsUtils: TaskActorsUtils,
+    private val procTaskAccessService: ProcTaskAccessService,
     private val ecosTypesRegistry: EcosTypesRegistry,
     private val procTaskAttsSyncService: ProcTaskAttsSyncService,
     private val authoritiesApi: EcosAuthoritiesApi,
@@ -151,16 +153,17 @@ class ProcTaskRecords(
                 }
             }
 
-            procTaskService.getTasksByIds(procRefs).map {
-                val record: ProcTaskRecord?
-                val toRecordTime = measureTimeMillis {
-                    record = it?.let { taskDto -> taskConverter.toRecord(taskDto, this) }
-                }
+            if (procRefs.isNotEmpty()) {
+                val tasks = procTaskService.getTasksByIds(procRefs).filterNotNull()
+                procTaskAccessService.filterReadableTasks(tasks).forEach { taskDto ->
+                    val record: ProcTaskRecord
+                    val toRecordTime = measureTimeMillis {
+                        record = taskConverter.toRecord(taskDto, this)
+                    }
 
-                log.trace { "To record: $toRecordTime ms" }
+                    log.trace { "To record: $toRecordTime ms" }
 
-                record?.let { rec ->
-                    records[rec.id] = rec
+                    records[record.id] = record
                 }
             }
 
@@ -173,9 +176,9 @@ class ProcTaskRecords(
     }
 
     override fun mutate(record: LocalRecordAtts): String {
-        val task = procTaskService.getTaskById(record.id) ?: throw IllegalArgumentException(
-            "Task with id " + "${record.id} not found"
-        )
+        val task = procTaskService.getTaskById(record.id)
+            ?.takeIf { procTaskAccessService.filterReadableTasks(listOf(it)).isNotEmpty() }
+            ?: throw IllegalStateException("Task with id ${record.id} not found or access denied")
 
         if (record.isChangeOwnerAction()) {
             val ownershipChangeData = record.toTaskOwnershipChangeData(record.id)
@@ -389,6 +392,7 @@ class ProcTaskRecords(
         val documentTypeRef: EntityRef? = null,
         val title: MLText? = null,
         val created: Instant? = null,
+        val lastUpdated: Instant? = null,
         val ended: Instant? = null,
         val durationInMillis: Long? = null,
         val dueDate: Instant? = null,
@@ -432,6 +436,10 @@ class ProcTaskRecords(
                     return true
                 }
 
+                if (!isAlfTask(this@ProcTaskRecord.id) && PermissionType.READ.name.equals(name, ignoreCase = true)) {
+                    return true
+                }
+
                 if (taskActorsUtils.isCurrentUserTaskActorOrDelegate(this@ProcTaskRecord)) {
                     return true
                 }
@@ -456,6 +464,19 @@ class ProcTaskRecords(
         @get:AttName(RecordConstants.ATT_CREATED)
         val recordCreated: Instant?
             get() = created
+
+        @get:AttName(RecordConstants.ATT_MODIFIED)
+        val recordModified: Any?
+            get() {
+                if (isAlfTask(id)) {
+                    val alfModified = alfTaskAtts.getAtt(RecordConstants.ATT_MODIFIED)
+                    if (alfModified.isNotNull() && alfModified.asText().isNotBlank()) {
+                        return alfModified
+                    }
+                    return created
+                }
+                return ended ?: lastUpdated ?: created
+            }
 
         @AttName("started")
         fun getStarted(): Instant? {

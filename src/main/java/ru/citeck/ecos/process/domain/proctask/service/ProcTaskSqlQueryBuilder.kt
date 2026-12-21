@@ -4,7 +4,6 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import org.camunda.bpm.engine.TaskService
 import org.camunda.bpm.engine.impl.TaskQueryProperty
 import org.camunda.bpm.engine.impl.cfg.ProcessEngineConfigurationImpl
-import org.camunda.bpm.engine.task.NativeTaskQuery
 import org.springframework.jdbc.datasource.DataSourceUtils
 import ru.citeck.ecos.commons.data.DataValue
 import ru.citeck.ecos.context.lib.auth.AuthContext
@@ -21,9 +20,11 @@ import ru.citeck.ecos.process.domain.proctask.attssync.TaskSyncAttribute
 import ru.citeck.ecos.process.domain.proctask.service.ProcTaskSqlQueryBuilder.Companion.ATT_ACTORS
 import ru.citeck.ecos.process.domain.proctask.service.ProcTaskSqlQueryBuilder.Companion.ATT_ASSIGNEE
 import ru.citeck.ecos.records2.RecordConstants
+import ru.citeck.ecos.records2.predicate.PredicateUtils
 import ru.citeck.ecos.records2.predicate.model.*
 import ru.citeck.ecos.records3.record.dao.query.dto.query.SortBy
 import ru.citeck.ecos.webapp.api.authority.EcosAuthoritiesApi
+import java.sql.ResultSet
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -106,11 +107,6 @@ class ProcTaskSqlQueryBuilder(
 
     private fun getEffectiveMaxItems(): Int = if (maxItems < 0) DEFAULT_MAX_ITEMS else maxItems
 
-    private data class VariableConditionKey(
-        val names: List<String>,
-        val isEmptyCondition: Boolean
-    )
-
     private data class VariableCondition(
         val index: Int,
         val names: List<String>,
@@ -122,9 +118,11 @@ class ProcTaskSqlQueryBuilder(
         val isList: Boolean = false
     )
 
+    private class TextArrayParam(val values: Array<String>)
+
     private val condition = StringBuilder()
     private val params = LinkedHashMap<String, Any?>()
-    private val variableConditions = mutableMapOf<VariableConditionKey, VariableCondition>()
+    private val variableConditions = mutableListOf<VariableCondition>()
 
     private var skipCount = 0
     private var maxItems = -1
@@ -137,6 +135,10 @@ class ProcTaskSqlQueryBuilder(
     }
 
     private fun addConditionsImpl(predicate: Predicate): Boolean {
+        if (PredicateUtils.isAlwaysFalse(predicate)) {
+            condition.append(ALWAYS_FALSE)
+            return true
+        }
         return when (predicate) {
             is ValuePredicate -> addValueCondition(predicate)
             is EmptyPredicate -> {
@@ -244,44 +246,35 @@ class ProcTaskSqlQueryBuilder(
 
             val actors: List<Any?> = castSqlParamValueToListOf(value, AttributeType.AUTHORITY)
 
-            val users = actors.filter {
-                it is String && !it.startsWith(AuthGroup.PREFIX) && !it.startsWith(AuthRole.PREFIX)
-            }
-            val groups = actors.filter {
-                it is String && it.startsWith(AuthGroup.PREFIX)
-            }
+            val users = actors.filterIsInstance<String>()
+                .filter { it.isNotBlank() && !it.startsWith(AuthGroup.PREFIX) && !it.startsWith(AuthRole.PREFIX) }
+                .distinct()
+            val groups = actors.filterIsInstance<String>()
+                .filter { it.startsWith(AuthGroup.PREFIX) }
+                .distinct()
             if (users.isEmpty() && groups.isEmpty()) {
-                condition.append(
-                    "(" +
-                        "$TASK_ALIAS.assignee_ IS NULL AND " +
-                        "NOT EXISTS (SELECT 1 FROM act_ru_identitylink $IDENTITY_LINK_ALIAS " +
-                        "WHERE $IDENTITY_LINK_ALIAS.task_id_ = $TASK_ALIAS.id_ AND $IDENTITY_LINK_ALIAS.type_ = 'candidate')" +
-                        ")"
-                )
+                condition.append(ALWAYS_FALSE)
                 return true
             }
 
             condition.append("(")
             if (users.isNotEmpty()) {
-                condition.append("$TASK_ALIAS.assignee_ IN (")
-                addSqlQueryParams(condition, users)
-                condition.append(") OR ")
+                val usersParam = addTextArrayParam(users)
+                condition.append("$TASK_ALIAS.assignee_ = ANY(#{$usersParam}) OR ")
             }
             condition.append("($TASK_ALIAS.assignee_ IS NULL AND EXISTS (")
             condition.append("SELECT 1 FROM act_ru_identitylink $IDENTITY_LINK_ALIAS ")
             condition.append("WHERE $IDENTITY_LINK_ALIAS.task_id_ = $TASK_ALIAS.id_ AND $IDENTITY_LINK_ALIAS.type_ = 'candidate' AND (")
             if (users.isNotEmpty()) {
-                condition.append("$IDENTITY_LINK_ALIAS.user_id_ IN (")
-                addSqlQueryParams(condition, users)
-                condition.append(")")
+                val usersParam = addTextArrayParam(users)
+                condition.append("$IDENTITY_LINK_ALIAS.user_id_ = ANY(#{$usersParam})")
             }
             if (groups.isNotEmpty()) {
                 if (users.isNotEmpty()) {
                     condition.append(" OR ")
                 }
-                condition.append("$IDENTITY_LINK_ALIAS.group_id_ IN (")
-                addSqlQueryParams(condition, groups)
-                condition.append(")")
+                val groupsParam = addTextArrayParam(groups)
+                condition.append("$IDENTITY_LINK_ALIAS.group_id_ = ANY(#{$groupsParam})")
             }
             condition.append("))))")
             return true
@@ -380,20 +373,18 @@ class ProcTaskSqlQueryBuilder(
             return false
         }
 
-        val key = VariableConditionKey(names, isEmptyCondition = true)
         val attDef = resolveSyncAttribute(names)
         val attType = attDef?.type ?: AttributeType.TEXT
         val isList = attDef?.multiple ?: false
-        val variableCondition = variableConditions.getOrPut(key) {
-            VariableCondition(
-                variableConditions.size,
-                names,
-                isProcessVar,
-                attType,
-                isEmptyCondition = true,
-                isList = isList
-            )
-        }
+        val variableCondition = VariableCondition(
+            variableConditions.size,
+            names,
+            isProcessVar,
+            attType,
+            isEmptyCondition = true,
+            isList = isList
+        )
+        variableConditions.add(variableCondition)
 
         condition.append(varCondPlaceholder(variableCondition))
         return true
@@ -411,7 +402,6 @@ class ProcTaskSqlQueryBuilder(
             return false
         }
 
-        val key = VariableConditionKey(names, isEmptyCondition = false)
         val attDef = resolveSyncAttribute(names)
         val attType = attDef?.type ?: AttributeType.TEXT
         val isList = attDef?.multiple ?: false
@@ -426,14 +416,23 @@ class ProcTaskSqlQueryBuilder(
             return true
         }
 
-        val variableCondition = variableConditions.getOrPut(key) {
-            VariableCondition(variableConditions.size, names, isProcessVar, attType, isList = isList)
+        val values = castSqlParamValueToListOf(value, attType, isRuVariable = isRuVariable)
+        if (values.isEmpty()) {
+            condition.append(ALWAYS_FALSE)
+            return true
         }
+
+        val variableCondition = VariableCondition(
+            variableConditions.size,
+            names,
+            isProcessVar,
+            attType,
+            isList = isList
+        )
+        variableConditions.add(variableCondition)
 
         val alias = getVariableAlias(variableCondition)
         val taskColumn = attType.getTaskAttColumn()
-
-        val values = castSqlParamValueToListOf(value, attType, isRuVariable = isRuVariable)
 
         when (predicateType) {
             ValuePredicate.Type.EQ -> {
@@ -448,7 +447,6 @@ class ProcTaskSqlQueryBuilder(
                         quotedListMatch = true
                     )
                 } else {
-                    // Collect EQ values to group them into IN later - doesn't consider predicate level and leads to the selection error result
                     variableCondition.eqValues.addAll(values)
                 }
             }
@@ -575,21 +573,24 @@ class ProcTaskSqlQueryBuilder(
         isRuVariable: Boolean = false
     ): List<Any?> {
         if (value.isTextual() && value.asText() == ATT_CURRENT_USER_WITH_AUTH) {
-            return AuthContext.getCurrentUserWithAuthorities()
+            result.addAll(AuthContext.getCurrentUserWithAuthorities())
+            return result
         }
 
         if (value.isTextual() && value.asText() == ATT_CURRENT_USER) {
-            return listOf(AuthContext.getCurrentUser())
+            result.add(AuthContext.getCurrentUser())
+            return result
         }
 
         if (value.isArray()) {
             value.forEach {
-                castSqlParamValueToListOf(it, type, result)
+                castSqlParamValueToListOf(it, type, result, isRuVariable)
             }
             return result
         }
         if (value.isNull()) {
             result.add(null)
+            return result
         }
         val convertedValue: Any = when (type) {
             // act_ru_variable store boolean as long_, 0 or 1
@@ -715,7 +716,7 @@ class ProcTaskSqlQueryBuilder(
      */
     private fun renderVariableConditions(conditionSql: String): String {
         var result = conditionSql
-        for (variableCondition in variableConditions.values) {
+        for (variableCondition in variableConditions) {
             val placeholder = varCondPlaceholder(variableCondition)
             if (!result.contains(placeholder)) {
                 continue
@@ -769,7 +770,11 @@ class ProcTaskSqlQueryBuilder(
             subQuery.append("$scopeAlias.task_id_ = $TASK_ALIAS.id_")
         }
 
-        if (!variableCondition.isEmptyCondition) {
+        if (variableCondition.isEmptyCondition) {
+            if (!variableCondition.isList && variableCondition.attType == AttributeType.TEXT) {
+                subQuery.append(" AND NULLIF(BTRIM($alias.text_), '') IS NOT NULL")
+            }
+        } else {
             buildVariableFilterCondition(alias, variableCondition)?.let {
                 subQuery.append(" AND (").append(it).append(")")
             }
@@ -779,69 +784,22 @@ class ProcTaskSqlQueryBuilder(
     }
 
     private fun buildVariableFilterCondition(alias: String, variableCondition: VariableCondition): String? {
-        // EQ values should be combined with OR, other conditions with AND
-        val eqConditions = mutableListOf<String>()
-        val otherConditions = mutableListOf<String>()
-
-        // Add EQ values as IN condition
         if (variableCondition.eqValues.isNotEmpty()) {
             val taskColumn = variableCondition.attType.getTaskAttColumn()
-            if (variableCondition.eqValues.size == 1) {
+            return if (variableCondition.eqValues.size == 1) {
                 val paramName = "p${params.size}"
                 params[paramName] = variableCondition.eqValues[0]
-                eqConditions.add("$alias.$taskColumn = #{$paramName}")
+                "$alias.$taskColumn = #{$paramName}"
             } else {
-                val paramNames = mutableListOf<String>()
-                variableCondition.eqValues.forEach {
+                val paramNames = variableCondition.eqValues.map {
                     val paramName = "p${params.size}"
                     params[paramName] = it
-                    paramNames.add("#{$paramName}")
+                    "#{$paramName}"
                 }
-                eqConditions.add("$alias.$taskColumn IN (${paramNames.joinToString(",")})")
+                "$alias.$taskColumn IN (${paramNames.joinToString(",")})"
             }
         }
-
-        // Add other conditions (GT, LT, GE, LE, etc.)
-        otherConditions.addAll(variableCondition.otherConditions)
-
-        val finalConditions = mutableListOf<String>()
-        if (eqConditions.isNotEmpty()) {
-            finalConditions.add(eqConditions.joinToString(" OR "))
-        }
-        if (otherConditions.isNotEmpty()) {
-            // Each condition in otherConditions is already complete and should be added as-is
-            // For range conditions (like GE and LT together), they should be combined with AND
-            // For CONTAINS with multiple values, the condition is already properly formed with OR inside
-            if (otherConditions.size == 1) {
-                finalConditions.add(otherConditions[0])
-            } else {
-                // Check if these are range conditions (GE/LE and LT/GT combinations)
-                val hasRangeConditions = otherConditions.any { cond ->
-                    cond.contains(" >= ") ||
-                        cond.contains(" <= ") ||
-                        cond.contains(" > ") ||
-                        cond.contains(" < ")
-                }
-                val hasLikeConditions = otherConditions.any { cond ->
-                    cond.contains(" LIKE ")
-                }
-
-                if (hasRangeConditions && !hasLikeConditions) {
-                    // Range conditions should be combined with AND
-                    finalConditions.add(otherConditions.joinToString(" AND "))
-                } else {
-                    // LIKE/CONTAINS conditions should be combined with OR
-                    finalConditions.add(otherConditions.joinToString(" OR "))
-                }
-            }
-        }
-
-        return when {
-            finalConditions.isEmpty() -> null
-            finalConditions.size == 1 -> finalConditions[0]
-            // If we have both EQ and other conditions, combine them with OR
-            else -> finalConditions.joinToString(" OR ")
-        }
+        return variableCondition.otherConditions.firstOrNull()
     }
 
     /**
@@ -890,26 +848,17 @@ class ProcTaskSqlQueryBuilder(
         return sqlSelectQuery.toString()
     }
 
-    private fun createTaskQuery(
-        selectFields: String,
-        withLimitAndSort: Boolean
-    ): NativeTaskQuery {
-        val sql = buildTaskSql(selectFields, withLimitAndSort)
-
-        var nativeTaskQuery = taskService.createNativeTaskQuery().sql(sql)
-        for ((key, value) in params) {
-            nativeTaskQuery = nativeTaskQuery.parameter(key, value)
-        }
-
-        log.trace { "Build proc task query:\n $sql \n with params: \n$params" }
-
-        return nativeTaskQuery
+    private fun addTextArrayParam(values: List<String>): String {
+        val paramName = "p${params.size}"
+        params[paramName] = TextArrayParam(values.toTypedArray())
+        return paramName
     }
 
     /**
-     * Execute SQL query and return list of task IDs directly via JDBC.
+     * Execute SQL query directly via JDBC.
      * This avoids creating TaskEntity objects which would pollute DbEntityCache
-     * with incomplete entities (revision=0, executionId=null).
+     * with incomplete entities (revision=0, executionId=null), and supports PostgreSQL
+     * text[] array parameters so large actor/subordinate lists use constant bind parameters.
      *
      * Uses DataSourceUtils to participate in the existing transaction context if one exists.
      *
@@ -919,8 +868,7 @@ class ProcTaskSqlQueryBuilder(
      *    parameterized queries (? placeholders)
      */
     @Suppress("SqlSourceToSinkFlow")
-    private fun executeTaskIdsQuery(sql: String): List<String> {
-        // Convert MyBatis #{paramName} to JDBC ? placeholders
+    private fun <T> executeJdbcQuery(sql: String, mapper: (ResultSet) -> T): T {
         val paramValues = mutableListOf<Any?>()
         val jdbcSql = sql.replace(Regex("#\\{(\\w+)}")) { match ->
             val paramName = match.groupValues[1]
@@ -931,25 +879,41 @@ class ProcTaskSqlQueryBuilder(
             "?"
         }
 
-        log.trace { "Execute task IDs query:\n $jdbcSql \n with params: \n$paramValues" }
+        log.trace { "Execute task JDBC query:\n $jdbcSql \n with params: \n$paramValues" }
 
         val dataSource = processEngineConfiguration.dataSource
         val connection = DataSourceUtils.getConnection(dataSource)
         try {
             connection.prepareStatement(jdbcSql).use { stmt ->
                 paramValues.forEachIndexed { index, value ->
-                    stmt.setObject(index + 1, value)
+                    if (value is TextArrayParam) {
+                        stmt.setArray(index + 1, connection.createArrayOf("text", value.values))
+                    } else {
+                        stmt.setObject(index + 1, value)
+                    }
                 }
                 stmt.executeQuery().use { rs ->
-                    val result = mutableListOf<String>()
-                    while (rs.next()) {
-                        result.add(rs.getString(1))
-                    }
-                    return result
+                    return mapper(rs)
                 }
             }
         } finally {
             DataSourceUtils.releaseConnection(connection, dataSource)
+        }
+    }
+
+    private fun executeTaskIdsQuery(sql: String): List<String> {
+        return executeJdbcQuery(sql) { rs ->
+            val result = mutableListOf<String>()
+            while (rs.next()) {
+                result.add(rs.getString(1))
+            }
+            result
+        }
+    }
+
+    private fun executeCountQuery(sql: String): Long {
+        return executeJdbcQuery(sql) { rs ->
+            if (rs.next()) rs.getLong(1) else 0L
         }
     }
 
@@ -968,10 +932,11 @@ class ProcTaskSqlQueryBuilder(
             totalCount = if (getEffectiveMaxItems() > tasks.size) {
                 skipCount + tasks.size.toLong()
             } else {
-                createTaskQuery(
+                val countSql = buildTaskSql(
                     "COUNT(DISTINCT $TASK_ALIAS.${TaskQueryProperty.TASK_ID.name})",
                     withLimitAndSort = false
-                ).count()
+                )
+                executeCountQuery(countSql)
             }
         }
 

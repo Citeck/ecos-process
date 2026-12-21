@@ -2,6 +2,7 @@ package ru.citeck.ecos.process.domain.proctask.api.records
 
 import org.springframework.stereotype.Component
 import ru.citeck.ecos.process.domain.bpmn.api.records.BpmnProcessRecords
+import ru.citeck.ecos.process.domain.proctask.service.ProcTaskAccessService
 import ru.citeck.ecos.process.domain.proctask.service.ProcTaskService
 import ru.citeck.ecos.records2.predicate.model.AndPredicate
 import ru.citeck.ecos.records2.predicate.model.Predicate
@@ -22,6 +23,7 @@ const val CURRENT_USER_FLAG = "\$CURRENT"
 @Component
 class WorkflowTaskRecordsProxy(
     private val procTaskService: ProcTaskService,
+    private val procTaskAccessService: ProcTaskAccessService,
     private val procTaskRecords: ProcTaskRecords,
     private val webAppsApi: EcosRemoteWebAppsApi
 ) : RecordsDaoProxy(
@@ -133,11 +135,14 @@ class WorkflowTaskRecordsProxy(
         val result = RecsQueryRes<EntityRef>()
         val taskQuery = recordsQuery.getQuery(TaskQuery::class.java)
 
-        val taskRefs = if (taskQuery.actor == CURRENT_USER_FLAG) {
+        val tasks = if (taskQuery.actor == CURRENT_USER_FLAG) {
             procTaskService.getTasksByProcessForCurrentUser(processRef.getLocalId())
         } else {
-            procTaskService.getTasksByProcess(processRef.getLocalId())
-        }.map {
+            procTaskAccessService.filterReadableTasks(
+                procTaskService.getTasksByProcess(processRef.getLocalId())
+            )
+        }
+        val taskRefs = tasks.map {
             EntityRef.create(AppName.EPROC, ProcTaskRecords.ID, it.id)
         }
 

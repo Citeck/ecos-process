@@ -22,6 +22,8 @@ data class ProcTaskDto(
 
     val documentRef: EntityRef = EntityRef.EMPTY,
 
+    val mainDocumentRef: EntityRef? = EntityRef.EMPTY,
+
     val documentType: String? = null,
 
     val documentTypeRef: EntityRef = EntityRef.EMPTY,
@@ -30,6 +32,8 @@ data class ProcTaskDto(
     val processDefinitionId: String? = null,
 
     val created: Instant,
+
+    val lastUpdated: Instant? = null,
 
     val ended: Instant? = null,
 

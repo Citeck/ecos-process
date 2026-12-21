@@ -42,6 +42,7 @@ class TaskConverter(
                 documentType = documentType,
                 documentTypeRef = documentTypeRef,
                 created = created,
+                lastUpdated = lastUpdated,
                 ended = ended,
                 durationInMillis = durationInMillis,
                 dueDate = dueDate,

@@ -16,7 +16,8 @@ class ProcTaskOwnership(
     private val procTaskService: ProcTaskService,
     private val delegationService: DelegationService,
     private val recordsService: RecordsService,
-    private val taskActorsUtils: TaskActorsUtils
+    private val taskActorsUtils: TaskActorsUtils,
+    private val procTaskAccessService: ProcTaskAccessService
 ) {
 
     companion object {
@@ -69,7 +70,9 @@ class ProcTaskOwnership(
             return
         }
 
-        if (AuthContext.getCurrentAuthorities().contains(TASK_OWNERSHIP_REASSIGN_ALLOWED_GROUP)) {
+        if (AuthContext.getCurrentAuthorities().contains(TASK_OWNERSHIP_REASSIGN_ALLOWED_GROUP) &&
+            procTaskAccessService.filterReadableTasks(listOf(task)).isNotEmpty()
+        ) {
             return
         }
 
