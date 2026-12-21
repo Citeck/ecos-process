@@ -39,6 +39,7 @@ import ru.citeck.ecos.process.domain.proctask.service.ProcTaskService
 import ru.citeck.ecos.records2.source.dao.local.RecordsDaoBuilder
 import ru.citeck.ecos.records3.RecordsService
 import ru.citeck.ecos.records3.record.atts.schema.annotation.AttName
+import ru.citeck.ecos.records3.record.atts.value.AttValue
 import ru.citeck.ecos.txn.lib.TxnContext
 import ru.citeck.ecos.webapp.api.entity.EntityRef
 import ru.citeck.ecos.webapp.lib.spring.test.extension.EcosSpringExtension
@@ -77,10 +78,14 @@ class BpmnLazyApprovalRecordsIT {
             records.register(
                 RecordsDaoBuilder.create("emodel/person")
                     .addRecord(APPROVER, Person("approver@example.test"))
-                    .addRecord(OTHER, Person("other@example.test")).build()
+                    .addRecord(OTHER, Person("other@example.test"))
+                    .addRecord(READER, Person("reader@example.test"))
+                    .build()
             )
             records.register(
-                RecordsDaoBuilder.create("la-pipeline-document").addRecord("one", Document()).build()
+                RecordsDaoBuilder.create("la-pipeline-document")
+                    .addRecord("one", Document(readers = setOf(READER)))
+                    .build()
             )
             val key = "la-records-${UUID.randomUUID()}"
             val model = Bpmn.createExecutableProcess(key).startEvent()
@@ -161,11 +166,17 @@ class BpmnLazyApprovalRecordsIT {
 
     @Test
     fun `real actor permission check rejects a different mail sender without changing task`() {
-        val report = approve(email = "other@example.test")
-        assertThat(report.processingCode).isEqualTo(MailProcessingCode.EXCEPTION)
-        assertThat(report.errorMessage).contains("not a task actor")
+        val noAccessReport = approve(email = "other@example.test")
+        assertThat(noAccessReport.processingCode).isEqualTo(MailProcessingCode.EXCEPTION)
+        assertThat(noAccessReport.errorMessage).contains("not found or access denied")
         assertUnchangedTask()
-        assertTemplates(report)
+        assertTemplates(noAccessReport)
+
+        val readerReport = approve(email = "reader@example.test")
+        assertThat(readerReport.processingCode).isEqualTo(MailProcessingCode.EXCEPTION)
+        assertThat(readerReport.errorMessage).contains("not a task actor")
+        assertUnchangedTask()
+        assertTemplates(readerReport)
     }
 
     @Test
@@ -317,7 +328,19 @@ class BpmnLazyApprovalRecordsIT {
     }
 
     class Person(@AttName("email") val email: String)
-    class Document(@AttName("_type") val type: EntityRef = EntityRef.valueOf("emodel/type@document"))
+    class Document(
+        @AttName("_type") val type: EntityRef = EntityRef.valueOf("emodel/type@document"),
+        private val readers: Set<String> = emptySet()
+    ) {
+        val permissions = object : AttValue {
+            override fun has(name: String): Boolean {
+                if (AuthContext.isRunAsSystemOrAdmin()) {
+                    return true
+                }
+                return "Read".equals(name, ignoreCase = true) && AuthContext.getCurrentUser() in readers
+            }
+        }
+    }
 
     class ApprovalProbe(private val tasks: TaskService) : JavaDelegate {
         var taskId = ""
@@ -350,6 +373,7 @@ class BpmnLazyApprovalRecordsIT {
     companion object {
         private const val APPROVER = "la-pipeline-approver"
         private const val OTHER = "la-pipeline-other"
+        private const val READER = "la-pipeline-reader"
         private const val SUCCESS_TEMPLATE = "notifications/template@la-pipeline-success"
         private const val ERROR_TEMPLATE = "notifications/template@la-pipeline-error"
     }
