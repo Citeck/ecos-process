@@ -107,6 +107,21 @@ class ProcTaskSqlQueryShapeTest {
         assertThat(sql).doesNotContain("@@VAR_COND_")
     }
 
+    @Test
+    fun `actor list uses postgres ANY array parameters instead of per-actor IN placeholders`() {
+        val actors = (1..50).map { "user$it" } + listOf("GROUP_a", "GROUP_b")
+        val sql = buildSql(
+            Predicates.inVals(ProcTaskSqlQueryBuilder.ATT_ACTOR, actors)
+        )
+
+        assertThat(sql).containsPattern("task\\.assignee_ = ANY\\(#\\{p\\d+}\\)")
+        assertThat(sql).containsPattern("il\\.user_id_ = ANY\\(#\\{p\\d+}\\)")
+        assertThat(sql).containsPattern("il\\.group_id_ = ANY\\(#\\{p\\d+}\\)")
+        assertThat(sql).doesNotContain("task.assignee_ IN (")
+        assertThat(sql).doesNotContain("il.user_id_ IN (")
+        assertThat(sql).doesNotContain("il.group_id_ IN (")
+    }
+
     private fun countOccurrences(text: String, part: String): Int {
         var count = 0
         var idx = text.indexOf(part)

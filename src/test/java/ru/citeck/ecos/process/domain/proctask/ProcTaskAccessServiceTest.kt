@@ -203,8 +203,7 @@ class ProcTaskAccessServiceTest {
     }
 
     @Test
-    fun `subordinates pagination loads multiple pages even when hasMore is false and aborts on failure`() {
-        val bossRef = EntityRef.valueOf("emodel/person@boss")
+    fun `subordinates pagination loads multiple pages even when hasMore is false`() {
         whenever(authoritiesApi.getPersonRef(any())).thenAnswer { inv ->
             EntityRef.valueOf("emodel/person@${inv.getArgument<String>(0)}")
         }
@@ -236,8 +235,36 @@ class ProcTaskAccessServiceTest {
 
         assertThat(subs).hasSize(350)
         assertThat(subs).contains("sub1", "sub300", "sub350")
-        assertThat(bossRef).isNotNull()
         assertThat(callCount).isGreaterThanOrEqualTo(3)
+    }
+
+    @Test
+    fun `subordinates pagination aborts cleanly without traversing next frontier on mid-pagination failure`() {
+        whenever(authoritiesApi.getPersonRef(any())).thenAnswer { inv ->
+            EntityRef.valueOf("emodel/person@${inv.getArgument<String>(0)}")
+        }
+
+        val page1 = (1..300).map { EntityRef.valueOf("emodel/person@sub$it") }
+        var callCount = 0
+        whenever(recordsService.query(any<RecordsQuery>())).thenAnswer { inv ->
+            callCount++
+            val query = inv.getArgument<RecordsQuery>(0)
+            if (query.page.skipCount == 0) {
+                RecsQueryRes<EntityRef>().apply {
+                    setRecords(page1)
+                }
+            } else {
+                throw RuntimeException("emodel timeout on page 2")
+            }
+        }
+
+        val subs = AuthContext.runAsFull("boss", emptyList()) {
+            service.getAllSubordinates(ATT_CURRENT_USER_WITH_AUTH)
+        }
+
+        assertThat(subs).hasSize(300)
+        assertThat(subs).contains("sub1", "sub300")
+        assertThat(callCount).isEqualTo(2)
     }
 
     @Test

@@ -293,6 +293,21 @@ class ProcTaskAccessControlTest {
                 .containsExactlyInAnyOrder(groupTask, candidateUserTask)
             assertThat(res.getTotalCount()).isEqualTo(2)
 
+            // Paginated query (maxItems <= matching tasks) exercises SQL COUNT(DISTINCT task.ID_) with TextArrayParam
+            val page1 = queryProcTasks(
+                Predicates.not(Predicates.eq(ATT_NAME, "zzz")),
+                QueryPage(1, 0, null)
+            )
+            assertThat(page1.getRecords()).hasSize(1)
+            assertThat(page1.getTotalCount()).isEqualTo(2)
+
+            val countOnly = queryProcTasks(
+                Predicates.not(Predicates.eq(ATT_NAME, "zzz")),
+                QueryPage(0, 0, null)
+            )
+            assertThat(countOnly.getRecords()).isEmpty()
+            assertThat(countOnly.getTotalCount()).isEqualTo(2)
+
             // Array $CURRENT in IN predicate matches current user's tasks, not orphan tasks
             val arrayCurrentRes = queryProcTasks(
                 Predicates.inVals(ATT_ACTOR, listOf(ATT_CURRENT_USER_WITH_AUTH))
@@ -797,6 +812,140 @@ class ProcTaskAccessControlTest {
         }
     }
 
+    @Test
+    fun `manager who is also an active delegate sees own subordinate and delegated tasks including paginated count`() {
+        personManagers[USER_SUB_1] = USER_BOSS
+
+        val (_, bossOwnTask) = startTask(
+            name = "Boss own task",
+            documentRef = DOC_CONTRACT,
+            documentType = "contract",
+            assignee = USER_BOSS
+        )
+        val (_, subTask) = startTask(
+            name = "Subordinate task",
+            documentRef = DOC_CONTRACT,
+            documentType = "contract",
+            assignee = USER_SUB_1
+        )
+        val (_, delegatedContractTask) = startTask(
+            name = "Director delegated contract task",
+            documentRef = DOC_CONTRACT,
+            documentType = "contract",
+            assignee = USER_DIRECTOR
+        )
+        val (_, nonDelegatedSecretTask) = startTask(
+            name = "Director secret task",
+            documentRef = DOC_SECRET,
+            documentType = "secret",
+            assignee = USER_DIRECTOR
+        )
+
+        whenever(delegationService.getActiveAuthDelegations(USER_BOSS, emptyList())).thenReturn(
+            listOf(
+                AuthDelegation(
+                    delegator = USER_DIRECTOR,
+                    delegatedTypes = setOf("contract"),
+                    delegatedAuthorities = setOf(USER_DIRECTOR)
+                )
+            )
+        )
+        whenever(delegationService.getActiveAuthDelegations(USER_BOSS, listOf("contract"))).thenReturn(
+            listOf(
+                AuthDelegation(
+                    delegator = USER_DIRECTOR,
+                    delegatedTypes = setOf("contract"),
+                    delegatedAuthorities = setOf(USER_DIRECTOR)
+                )
+            )
+        )
+        whenever(delegationService.getActiveAuthDelegations(USER_BOSS, listOf("secret"))).thenReturn(emptyList())
+
+        AuthContext.runAsFull(USER_BOSS, listOf(GROUP_EVERYONE)) {
+            val allVisible = queryProcTasks(Predicates.contains(ATT_NAME, "task"))
+            assertThat(allVisible.getRecords().map { it.getLocalId() })
+                .containsExactlyInAnyOrder(bossOwnTask, subTask, delegatedContractTask)
+            assertThat(allVisible.getTotalCount()).isEqualTo(3)
+
+            // Exercises executeCountQuery with OR(actor=$CURRENT+delegation_var_cond, actor IN subordinates)
+            val paginated = queryProcTasks(
+                Predicates.contains(ATT_NAME, "task"),
+                QueryPage(2, 0, null)
+            )
+            assertThat(paginated.getRecords()).hasSize(2)
+            assertThat(paginated.getTotalCount()).isEqualTo(3)
+
+            assertThat(
+                recordsService.getAtt(
+                    EntityRef.create(AppName.EPROC, ProcTaskRecords.ID, nonDelegatedSecretTask),
+                    "name"
+                ).asText()
+            ).isEmpty()
+        }
+    }
+
+    @Test
+    fun `task completed via mutate immediately disappears from proc-task cache and is readable via proc-historic-task`() {
+        personManagers[USER_DELEGATE] = USER_BOSS
+        grantDocRead(USER_READER, DOC_CONTRACT)
+
+        val (_, taskId) = startTask(
+            name = "Approval to complete",
+            documentRef = DOC_CONTRACT,
+            documentType = "contract",
+            assignee = USER_DIRECTOR
+        )
+
+        whenever(delegationService.getActiveAuthDelegations(USER_DELEGATE, listOf("contract"))).thenReturn(
+            listOf(
+                AuthDelegation(
+                    delegator = USER_DIRECTOR,
+                    delegatedTypes = setOf("contract"),
+                    delegatedAuthorities = setOf(USER_DIRECTOR)
+                )
+            )
+        )
+
+        val activeRef = EntityRef.create(AppName.EPROC, ProcTaskRecords.ID, taskId)
+        val historicRef = EntityRef.create(AppName.EPROC, ProcHistoricTaskRecords.ID, taskId)
+
+        // Warm actual task DTO cache before completion
+        AuthContext.runAsFull(USER_DELEGATE, listOf(GROUP_EVERYONE)) {
+            assertThat(recordsService.getAtt(activeRef, "name").asText()).isEqualTo("Approval to complete")
+
+            // Complete through real ProcTaskRecords.mutate path without manual cache clearing
+            val mutateAtts = RecordAtts(activeRef)
+            mutateAtts.setAtt("outcome_approve", true)
+            recordsService.mutate(mutateAtts)
+
+            // Immediately after completion: active task is gone, historic task is readable
+            assertThat(recordsService.getAtt(activeRef, "name").asText()).isEmpty()
+            val histAtts = recordsService.getAtts(historicRef, listOf("name", "completedBy", RecordConstants.ATT_MODIFIED))
+            assertThat(histAtts.getAtt("name").asText()).isEqualTo("Approval to complete")
+            assertThat(histAtts.getAtt("completedBy").asText()).isEqualTo(USER_DELEGATE)
+            assertThat(histAtts.getAtt(RecordConstants.ATT_MODIFIED).asText()).isNotBlank()
+        }
+
+        // Assignee, manager of completer, and document reader can immediately read historic task; stranger cannot
+        for (allowedUser in listOf(USER_DIRECTOR, USER_BOSS, USER_READER)) {
+            AuthContext.runAsFull(allowedUser, listOf(GROUP_EVERYONE)) {
+                assertThat(recordsService.getAtt(historicRef, "name").asText())
+                    .describedAs("allowedUser=$allowedUser")
+                    .isEqualTo("Approval to complete")
+            }
+        }
+        AuthContext.runAsFull(USER_FET, listOf(GROUP_EVERYONE)) {
+            assertThat(recordsService.getAtt(historicRef, "name").asText()).isEmpty()
+        }
+
+        // Blank user cannot query proc-historic-task either
+        AuthContext.runAsFull("", emptyList()) {
+            val blankRes = queryHistoricTasks(Predicates.alwaysTrue())
+            assertThat(blankRes.getRecords()).isEmpty()
+            assertThat(blankRes.getTotalCount()).isZero()
+        }
+    }
+
     private fun startTask(
         name: String,
         documentRef: EntityRef,
@@ -826,10 +975,24 @@ class ProcTaskAccessControlTest {
         }
     }
 
-    private fun queryProcTasks(predicate: Predicate): RecsQueryRes<EntityRef> {
+    private fun queryProcTasks(
+        predicate: Predicate,
+        page: QueryPage = QueryPage(100, 0, null)
+    ): RecsQueryRes<EntityRef> {
         return recordsService.query(
             RecordsQuery.create {
                 withSourceId("${AppName.EPROC}/${ProcTaskRecords.ID}")
+                withLanguage(PredicateService.LANGUAGE_PREDICATE)
+                withQuery(predicate)
+                withPage(page)
+            }
+        )
+    }
+
+    private fun queryHistoricTasks(predicate: Predicate): RecsQueryRes<EntityRef> {
+        return recordsService.query(
+            RecordsQuery.create {
+                withSourceId("${AppName.EPROC}/${ProcHistoricTaskRecords.ID}")
                 withLanguage(PredicateService.LANGUAGE_PREDICATE)
                 withQuery(predicate)
                 withPage(QueryPage(100, 0, null))
