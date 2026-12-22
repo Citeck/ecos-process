@@ -8,6 +8,7 @@ import org.springframework.boot.test.context.SpringBootTest
 import ru.citeck.ecos.process.EprocApp
 import ru.citeck.ecos.process.domain.bpmn.io.BpmnAutoLayoutRequest
 import ru.citeck.ecos.process.domain.bpmn.io.BpmnAutoLayoutService
+import ru.citeck.ecos.process.domain.bpmn.io.xml.BpmnXmlUtils
 import ru.citeck.ecos.webapp.lib.spring.test.extension.EcosSpringExtension
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -323,5 +324,168 @@ class BpmnAutoLayoutServiceTest {
         } finally {
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun `test multiple boundary events merging into same gateway produce unique DI ids`() {
+        val bpmn = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                    id="Definitions_1"
+                    targetNamespace="http://bpmn.io/schema/bpmn">
+              <bpmn:process id="Process_1" isExecutable="true">
+                <bpmn:startEvent id="Start_1">
+                  <bpmn:outgoing>Flow_start</bpmn:outgoing>
+                </bpmn:startEvent>
+                <bpmn:userTask id="Task_1" name="Review">
+                  <bpmn:incoming>Flow_start</bpmn:incoming>
+                  <bpmn:outgoing>Flow_to_gw1</bpmn:outgoing>
+                </bpmn:userTask>
+                <bpmn:boundaryEvent id="Boundary_1" attachedToRef="Task_1">
+                  <bpmn:outgoing>Flow_b1</bpmn:outgoing>
+                </bpmn:boundaryEvent>
+                <bpmn:boundaryEvent id="Boundary_2" attachedToRef="Task_1">
+                  <bpmn:outgoing>Flow_b2</bpmn:outgoing>
+                </bpmn:boundaryEvent>
+                <bpmn:exclusiveGateway id="Gateway_1">
+                  <bpmn:incoming>Flow_to_gw1</bpmn:incoming>
+                  <bpmn:outgoing>Flow_gw1_merge</bpmn:outgoing>
+                </bpmn:exclusiveGateway>
+                <bpmn:exclusiveGateway id="Gateway_merge">
+                  <bpmn:incoming>Flow_gw1_merge</bpmn:incoming>
+                  <bpmn:incoming>Flow_b1</bpmn:incoming>
+                  <bpmn:incoming>Flow_b2</bpmn:incoming>
+                  <bpmn:outgoing>Flow_end</bpmn:outgoing>
+                </bpmn:exclusiveGateway>
+                <bpmn:endEvent id="End_1">
+                  <bpmn:incoming>Flow_end</bpmn:incoming>
+                </bpmn:endEvent>
+                <bpmn:sequenceFlow id="Flow_start" sourceRef="Start_1" targetRef="Task_1" />
+                <bpmn:sequenceFlow id="Flow_to_gw1" sourceRef="Task_1" targetRef="Gateway_1" />
+                <bpmn:sequenceFlow id="Flow_gw1_merge" sourceRef="Gateway_1" targetRef="Gateway_merge" />
+                <bpmn:sequenceFlow id="Flow_b1" sourceRef="Boundary_1" targetRef="Gateway_merge" />
+                <bpmn:sequenceFlow id="Flow_b2" sourceRef="Boundary_2" targetRef="Gateway_merge" />
+                <bpmn:sequenceFlow id="Flow_end" sourceRef="Gateway_merge" targetRef="End_1" />
+              </bpmn:process>
+            </bpmn:definitions>
+        """.trimIndent()
+
+        val result = bpmnAutoLayoutService.applyAutoLayout(bpmn)
+
+        assertNoDuplicateIds(result)
+        assertEquals(1, Regex("""id="Gateway_merge_di"""").findAll(result).count())
+        assertEquals(1, Regex("""id="Flow_end_di"""").findAll(result).count())
+        assertNotNull(BpmnXmlUtils.readFromString(result))
+    }
+
+    @Test
+    fun `test gateway with deferred merge branch lays out all elements`() {
+        val bpmn = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                    id="Definitions_1"
+                    targetNamespace="http://bpmn.io/schema/bpmn">
+              <bpmn:process id="Process_1" isExecutable="true">
+                <bpmn:startEvent id="Start_1">
+                  <bpmn:outgoing>Flow_1</bpmn:outgoing>
+                </bpmn:startEvent>
+                <bpmn:exclusiveGateway id="Gateway_split">
+                  <bpmn:incoming>Flow_1</bpmn:incoming>
+                  <bpmn:outgoing>Flow_branch_a</bpmn:outgoing>
+                  <bpmn:outgoing>Flow_direct_merge</bpmn:outgoing>
+                  <bpmn:outgoing>Flow_alt_end</bpmn:outgoing>
+                </bpmn:exclusiveGateway>
+                <bpmn:task id="Task_a">
+                  <bpmn:incoming>Flow_branch_a</bpmn:incoming>
+                  <bpmn:outgoing>Flow_a_b</bpmn:outgoing>
+                </bpmn:task>
+                <bpmn:task id="Task_b">
+                  <bpmn:incoming>Flow_a_b</bpmn:incoming>
+                  <bpmn:outgoing>Flow_b_merge</bpmn:outgoing>
+                </bpmn:task>
+                <bpmn:exclusiveGateway id="Gateway_merge">
+                  <bpmn:incoming>Flow_b_merge</bpmn:incoming>
+                  <bpmn:incoming>Flow_direct_merge</bpmn:incoming>
+                  <bpmn:outgoing>Flow_merge_end</bpmn:outgoing>
+                </bpmn:exclusiveGateway>
+                <bpmn:endEvent id="End_1">
+                  <bpmn:incoming>Flow_merge_end</bpmn:incoming>
+                </bpmn:endEvent>
+                <bpmn:endEvent id="End_alt">
+                  <bpmn:incoming>Flow_alt_end</bpmn:incoming>
+                </bpmn:endEvent>
+                <bpmn:sequenceFlow id="Flow_1" sourceRef="Start_1" targetRef="Gateway_split" />
+                <bpmn:sequenceFlow id="Flow_branch_a" sourceRef="Gateway_split" targetRef="Task_a" />
+                <bpmn:sequenceFlow id="Flow_a_b" sourceRef="Task_a" targetRef="Task_b" />
+                <bpmn:sequenceFlow id="Flow_b_merge" sourceRef="Task_b" targetRef="Gateway_merge" />
+                <bpmn:sequenceFlow id="Flow_direct_merge" sourceRef="Gateway_split" targetRef="Gateway_merge" />
+                <bpmn:sequenceFlow id="Flow_merge_end" sourceRef="Gateway_merge" targetRef="End_1" />
+                <bpmn:sequenceFlow id="Flow_alt_end" sourceRef="Gateway_split" targetRef="End_alt" />
+              </bpmn:process>
+            </bpmn:definitions>
+        """.trimIndent()
+
+        val result = bpmnAutoLayoutService.applyAutoLayout(bpmn)
+
+        assertNoDuplicateIds(result)
+        assertTrue(result.contains("End_alt_di"), "Deferred branch target should have DI shape")
+        assertTrue(result.contains("Flow_alt_end_di"), "Deferred branch flow should have DI edge")
+        assertNotNull(BpmnXmlUtils.readFromString(result))
+    }
+
+    @Test
+    fun `test existing shapes with isExpanded on non-subprocess elements succeed`() {
+        val bpmn = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                    xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                    xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                    xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                    id="Definitions_1"
+                    targetNamespace="http://bpmn.io/schema/bpmn">
+              <bpmn:process id="Process_1" isExecutable="true">
+                <bpmn:startEvent id="Start_1">
+                  <bpmn:outgoing>Flow_1</bpmn:outgoing>
+                </bpmn:startEvent>
+                <bpmn:userTask id="Task_1" name="Task">
+                  <bpmn:incoming>Flow_1</bpmn:incoming>
+                  <bpmn:outgoing>Flow_2</bpmn:outgoing>
+                </bpmn:userTask>
+                <bpmn:endEvent id="End_1">
+                  <bpmn:incoming>Flow_2</bpmn:incoming>
+                </bpmn:endEvent>
+                <bpmn:sequenceFlow id="Flow_1" sourceRef="Start_1" targetRef="Task_1" />
+                <bpmn:sequenceFlow id="Flow_2" sourceRef="Task_1" targetRef="End_1" />
+              </bpmn:process>
+              <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+                <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="Process_1">
+                  <bpmndi:BPMNShape id="Start_1_di" bpmnElement="Start_1" isExpanded="true">
+                    <dc:Bounds x="100" y="100" width="36" height="36" />
+                  </bpmndi:BPMNShape>
+                  <bpmndi:BPMNShape id="Task_1_di" bpmnElement="Task_1" isExpanded="true">
+                    <dc:Bounds x="200" y="80" width="100" height="80" />
+                  </bpmndi:BPMNShape>
+                  <bpmndi:BPMNShape id="End_1_di" bpmnElement="End_1" isExpanded="true">
+                    <dc:Bounds x="360" y="100" width="36" height="36" />
+                  </bpmndi:BPMNShape>
+                </bpmndi:BPMNPlane>
+              </bpmndi:BPMNDiagram>
+            </bpmn:definitions>
+        """.trimIndent()
+
+        val result = bpmnAutoLayoutService.applyAutoLayout(bpmn)
+
+        assertNoDuplicateIds(result)
+        assertNotNull(BpmnXmlUtils.readFromString(result))
+    }
+
+    private fun assertNoDuplicateIds(xml: String) {
+        val duplicates = Regex("""\bid="([^"]+)"""")
+            .findAll(xml)
+            .map { it.groupValues[1] }
+            .groupingBy { it }
+            .eachCount()
+            .filterValues { it > 1 }
+        assertTrue(duplicates.isEmpty(), "Expected unique XML IDs, but found duplicates: $duplicates")
     }
 }

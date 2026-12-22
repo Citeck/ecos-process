@@ -8063,11 +8063,11 @@
     }
 
     createRow(afterIndex) {
-      if (!afterIndex) {
+      if (!afterIndex && !Number.isInteger(afterIndex)) {
         this.grid.push([]);
+      } else {
+        this.grid.splice(afterIndex + 1, 0, []);
       }
-
-      this.grid.splice(afterIndex + 1, 0, []);
     }
 
     _addStart(element) {
@@ -8363,7 +8363,6 @@
 
     // ensure we end up with a specific docking direction
     // based on the targetOrientation, if <h|v> is being passed
-
     if (dockingDirection === 'h') {
       dockingDirection = /left/.test(targetOrientation) ? 'l' : 'r';
     }
@@ -8428,24 +8427,24 @@
 
     // negative dX indicates connection from future to past
     if (dX < 0) {
+
+      const { y } = coordinatesToPosition(source.gridPosition.row, source.gridPosition.col);
+
       const offsetY = DEFAULT_CELL_HEIGHT / 2;
 
-      let bendY;
       if (sourceMid.y >= targetMid.y) {
 
         // edge goes below
-        bendY = sourceMid.y + offsetY;
-
         return [
           getDockingPoint(sourceMid, sourceBounds, 'b'),
-          { x: sourceMid.x, y: bendY },
-          { x: targetMid.x, y: bendY },
+          { x: sourceMid.x, y: y + DEFAULT_CELL_HEIGHT },
+          { x: targetMid.x, y: y + DEFAULT_CELL_HEIGHT },
           getDockingPoint(targetMid, targetBounds, 'b')
         ];
       } else {
 
         // edge goes above
-        bendY = sourceMid.y - offsetY;
+        const bendY = sourceMid.y - offsetY;
 
         return [
           getDockingPoint(sourceMid, sourceBounds, 't'),
@@ -8627,6 +8626,7 @@
         // Add below and to the right of the element
         insertIntoGrid(nextElement, element, grid);
         nextElements.push(nextElement);
+        visited.add(nextElement);
       });
 
       return nextElements;
@@ -8915,10 +8915,6 @@
         return grid;
       }
 
-      const startingElements = flowElements.filter(el => {
-        return !isConnection(el) && !isBoundaryEvent(el) && (!el.incoming || el.length === 0);
-      });
-
       const boundaryEvents = flowElements.filter(el => isBoundaryEvent(el));
       boundaryEvents.forEach(boundaryEvent => {
         const attachedTask = boundaryEvent.attachedToRef;
@@ -8928,27 +8924,33 @@
       });
 
       // Depth-first-search
-      const stack = [ ...startingElements ];
       const visited = new Set();
+      while (visited.size < elements.filter(element => !element.attachedToRef).length) {
 
-      startingElements.forEach(el => {
-        grid.add(el);
-        visited.add(el);
-      });
+        const startingElements = flowElements.filter(el => {
+          return !isConnection(el) && !isBoundaryEvent(el) && (!el.incoming || el.length === 0) && !visited.has(el);
+        });
 
-      this.handleGrid(grid,visited,stack);
+        const stack = [ ...startingElements ];
 
-      if (grid.getElementsTotal() != elements.length) {
-        const gridElements = grid.getAllElements();
-        const missingElements = elements.filter(el => !gridElements.includes(el) && !isBoundaryEvent(el));
-        if (missingElements.length > 1) {
-          stack.push(missingElements[0]);
-          grid.add(missingElements[0]);
-          visited.add(missingElements[0]);
-          this.handleGrid(grid,visited,stack);
+        startingElements.forEach(el => {
+          grid.add(el);
+          visited.add(el);
+        });
+
+        this.handleGrid(grid,visited,stack);
+
+        if (grid.getElementsTotal() != elements.length) {
+          const gridElements = grid.getAllElements();
+          const missingElements = elements.filter(el => !gridElements.includes(el) && !isBoundaryEvent(el));
+          if (missingElements.length > 0) {
+            stack.push(missingElements[0]);
+            grid.add(missingElements[0]);
+            visited.add(missingElements[0]);
+            this.handleGrid(grid,visited,stack);
+          }
         }
       }
-
       return grid;
     }
 

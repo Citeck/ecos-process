@@ -12,13 +12,15 @@ This bundle packages all dependencies into a single file that GraalVM can execut
 ### 1. Install new version
 
 ```bash
-npm install bpmn-auto-layout@<version>
+npm install --save-exact bpmn-auto-layout@<version>
 ```
 
 Example:
 ```bash
-npm install bpmn-auto-layout@1.0.2
+npm install --save-exact bpmn-auto-layout@1.1.1
 ```
+
+> **Note:** Pin an exact version (without `^`). Versions `1.2.0`–`1.3.0` have an upstream bug in `setExpandedPropertyToModdleElements` / `expandGridHorizontally` that crashes when non-SubProcess `bpmndi:BPMNShape` elements carry `isExpanded="true"`, which ECOS BPMN export writes on standard shapes. Verify new versions against real ECOS process definitions before upgrading.
 
 ### 2. Build bundle
 

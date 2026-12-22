@@ -11,7 +11,7 @@
   "license": "GNU General Public License",
   "type": "commonjs",
   "dependencies": {
-    "bpmn-auto-layout": "^1.0.1"
+    "bpmn-auto-layout": "1.1.1"
   },
   "devDependencies": {
     "@rollup/plugin-commonjs": "^28.0.6",
