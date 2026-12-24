@@ -19,6 +19,7 @@ class CustomWorkspaceApi(
     }
 
     private val userMemberships = ConcurrentHashMap<String, List<WsMembership>>()
+    private val unknownSysIds = ConcurrentHashMap.newKeySet<String>()
 
     @PostConstruct
     fun init() {
@@ -40,10 +41,10 @@ class CustomWorkspaceApi(
     override fun mapIdentifiers(identifiers: List<String>, mappingType: WorkspaceApi.IdMappingType): List<String> {
         return when (mappingType) {
             WorkspaceApi.IdMappingType.WS_SYS_ID_TO_ID -> identifiers.map {
-                if (it.endsWith(WS_SYS_ID_POSTFIX)) {
-                    it.substring(0, it.length - WS_SYS_ID_POSTFIX.length)
-                } else {
-                    it
+                when {
+                    it in unknownSysIds -> ""
+                    it.endsWith(WS_SYS_ID_POSTFIX) -> it.substring(0, it.length - WS_SYS_ID_POSTFIX.length)
+                    else -> it
                 }
             }
             WorkspaceApi.IdMappingType.WS_ID_TO_SYS_ID -> identifiers.map {
@@ -65,8 +66,13 @@ class CustomWorkspaceApi(
         this.userMemberships[user] = memberships
     }
 
+    fun addUnknownSysId(sysId: String) {
+        unknownSysIds.add(sysId)
+    }
+
     fun cleanUp() {
         userMemberships.clear()
+        unknownSysIds.clear()
     }
 
     data class WsMembership(

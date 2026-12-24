@@ -19,6 +19,7 @@ import ru.citeck.ecos.micrometer.EcosMicrometerContext
 import ru.citeck.ecos.process.domain.bpmn.engine.camunda.config.events.CustomEventSubscriptionManager
 import ru.citeck.ecos.process.domain.bpmn.engine.camunda.config.mybatis.BpmnMyBatisExtendedSessionFactory
 import ru.citeck.ecos.process.domain.bpmn.engine.camunda.config.observation.BpmnObsCtx
+import ru.citeck.ecos.process.domain.bpmn.utils.ProcUtils
 import ru.citeck.ecos.webapp.api.entity.EntityRef
 
 private const val SELECT_TASKS_BY_IDS = "selectHistoricTaskInstanceByIds"
@@ -32,6 +33,10 @@ private const val TRUNCATE_EVENT_SUBSCRIPTIONS = "truncateEventSubscriptions"
 private const val SELECT_LATEST_DECISION_DEFINITIONS_BY_KEYS = "selectLatestDecisionDefinitionsByKeys"
 private const val SELECT_LATEST_DMN_DEFS_BY_WS_SYS_ID = "selectLatestDmnDefsByWsSysId"
 private const val SELECT_COUNT_OF_LATEST_DMN_DEFS_BY_WS_SYS_ID = "selectCountOfLatestDmnDefsByWsSysId"
+private const val SELECT_COUNT_OF_DMN_DECISIONS_BY_WS_SYS_ID = "selectCountOfDmnDecisionsByWsSysId"
+private const val SELECT_DMN_DECISION_RESOURCE_COUNTS_BY_WS_SYS_ID = "selectDmnDecisionResourceCountsByWsSysId"
+private const val SELECT_DMN_DECISION_IDS_BY_WS_SYS_ID = "selectDmnDecisionIdsByWsSysId"
+private const val SELECT_DMN_DECISION_ID_AND_RESOURCES_BY_WS_SYS_ID = "selectDmnDecisionIdAndResourcesByWsSysId"
 
 // BPMN
 private const val SELECT_LATEST_PROCESS_DEFINITIONS_BY_KEYS = "selectLatestProcessDefinitionsByKeys"
@@ -223,6 +228,81 @@ class CamundaMyBatisExtension(
         )
     }
 
+    fun getCountOfDmnDecisionsByWsSysId(workspacesSysId: List<String>): Long {
+        return selectCount(
+            SELECT_COUNT_OF_DMN_DECISIONS_BY_WS_SYS_ID,
+            buildDmnWsFilterParams(workspacesSysId)
+        )
+    }
+
+    fun getDmnDecisionResourceCountsByWsSysId(
+        workspacesSysId: List<String>,
+        offset: Int,
+        limit: Int
+    ): List<DmnDecisionResourceCount> {
+        val params = HashMap<String, Any>(buildDmnWsFilterParams(workspacesSysId))
+        params["offset"] = offset
+        params["limit"] = limit
+        return selectList(SELECT_DMN_DECISION_RESOURCE_COUNTS_BY_WS_SYS_ID, params)
+    }
+
+    fun getDmnDecisionIdsByWsSysId(
+        workspacesSysId: List<String>,
+        includedResourceNames: List<String> = emptyList(),
+        skipCount: Int,
+        maxItems: Int
+    ): List<String> {
+        val params = HashMap<String, Any>(buildDmnWsFilterParams(workspacesSysId))
+        params["includedResourceNames"] = includedResourceNames
+        params["offset"] = skipCount
+        params["limit"] = maxItems
+        return selectList(SELECT_DMN_DECISION_IDS_BY_WS_SYS_ID, params)
+    }
+
+    fun getDmnDecisionIdAndResourcesByWsSysId(
+        workspacesSysId: List<String>,
+        offset: Int,
+        limit: Int
+    ): List<DmnDecisionIdAndResource> {
+        val params = HashMap<String, Any>(buildDmnWsFilterParams(workspacesSysId))
+        params["offset"] = offset
+        params["limit"] = limit
+        return selectList(SELECT_DMN_DECISION_ID_AND_RESOURCES_BY_WS_SYS_ID, params)
+    }
+
+    private fun buildDmnWsFilterParams(workspacesSysId: List<String>): Map<String, Any> {
+        if (workspacesSysId.isEmpty()) {
+            return mapOf(
+                "filterByWorkspaces" to false,
+                "includeGlobal" to false,
+                "wsLikePatterns" to emptyList<String>()
+            )
+        }
+        val includeGlobal = workspacesSysId.any { it.isEmpty() }
+        val wsLikePatterns = workspacesSysId
+            .asSequence()
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .map { escapeSqlLikeLiteral(it) + ProcUtils.PROC_KEY_WS_DELIM + "%" }
+            .toList()
+        return mapOf(
+            "filterByWorkspaces" to (includeGlobal || wsLikePatterns.isNotEmpty()),
+            "includeGlobal" to includeGlobal,
+            "wsLikePatterns" to wsLikePatterns
+        )
+    }
+
+    private fun escapeSqlLikeLiteral(value: String): String {
+        return buildString(value.length) {
+            for (ch in value) {
+                if (ch == '!' || ch == '%' || ch == '_') {
+                    append('!')
+                }
+                append(ch)
+            }
+        }
+    }
+
     fun getCountOfLatestBpmnDefsByWsSysId(
         workspacesSysId: List<String>,
         filter: BpmnProcessLatestFilter
@@ -355,3 +435,13 @@ fun RepositoryService.getLatestProcessDefinitionsByKeys(
 ): List<ProcessDefinitionEntity> {
     return camundaMyBatisExtension.getLatestProcessDefinitionsByKeys(keys)
 }
+
+data class DmnDecisionResourceCount(
+    var resourceName: String? = null,
+    var defCount: Long = 0L
+)
+
+data class DmnDecisionIdAndResource(
+    var id: String = "",
+    var resourceName: String? = null
+)

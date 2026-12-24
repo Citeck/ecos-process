@@ -59,4 +59,81 @@
         </where>
     </sql>
 
+    <resultMap id="dmnDecisionResourceCountResultMap"
+               type="ru.citeck.ecos.process.domain.bpmn.engine.camunda.services.DmnDecisionResourceCount">
+        <result property="resourceName" column="RESOURCE_NAME_" jdbcType="VARCHAR"/>
+        <result property="defCount" column="DEF_COUNT_" jdbcType="BIGINT"/>
+    </resultMap>
+
+    <resultMap id="dmnDecisionIdAndResourceResultMap"
+               type="ru.citeck.ecos.process.domain.bpmn.engine.camunda.services.DmnDecisionIdAndResource">
+        <id property="id" column="ID_" jdbcType="VARCHAR"/>
+        <result property="resourceName" column="RESOURCE_NAME_" jdbcType="VARCHAR"/>
+    </resultMap>
+
+    <select id="selectCountOfDmnDecisionsByWsSysId" parameterType="map" resultType="long">
+        SELECT COUNT(*)
+        FROM ${prefix}ACT_RE_DECISION_DEF DEF
+        <where>
+            <include refid="dmnDecisionsByWsFilterSql"/>
+        </where>
+    </select>
+
+    <select id="selectDmnDecisionResourceCountsByWsSysId"
+            parameterType="map"
+            resultMap="dmnDecisionResourceCountResultMap">
+        SELECT DEF.RESOURCE_NAME_ AS RESOURCE_NAME_, COUNT(*) AS DEF_COUNT_
+        FROM ${prefix}ACT_RE_DECISION_DEF DEF
+        <where>
+            <include refid="dmnDecisionsByWsFilterSql"/>
+        </where>
+        GROUP BY DEF.RESOURCE_NAME_
+        ORDER BY DEF.RESOURCE_NAME_ ASC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="selectDmnDecisionIdsByWsSysId" parameterType="map" resultType="string">
+        SELECT DEF.ID_
+        FROM ${prefix}ACT_RE_DECISION_DEF DEF
+        <where>
+            <include refid="dmnDecisionsByWsFilterSql"/>
+            <if test="includedResourceNames != null and !includedResourceNames.isEmpty()">
+                AND DEF.RESOURCE_NAME_ IN
+                <foreach collection="includedResourceNames" item="resName" open="(" separator=", " close=")">
+                    #{resName}
+                </foreach>
+            </if>
+        </where>
+        ORDER BY DEF.KEY_ ASC, DEF.VERSION_ ASC, DEF.ID_ ASC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="selectDmnDecisionIdAndResourcesByWsSysId"
+            parameterType="map"
+            resultMap="dmnDecisionIdAndResourceResultMap">
+        SELECT DEF.ID_, DEF.RESOURCE_NAME_
+        FROM ${prefix}ACT_RE_DECISION_DEF DEF
+        <where>
+            <include refid="dmnDecisionsByWsFilterSql"/>
+        </where>
+        ORDER BY DEF.KEY_ ASC, DEF.VERSION_ ASC, DEF.ID_ ASC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <sql id="dmnDecisionsByWsFilterSql">
+        <if test="filterByWorkspaces">
+            AND (
+                <if test="includeGlobal">
+                    (DEF.RESOURCE_NAME_ IS NOT NULL AND DEF.RESOURCE_NAME_ &lt;&gt; '' AND DEF.RESOURCE_NAME_ NOT LIKE '%..%')
+                </if>
+                <foreach collection="wsLikePatterns" item="wsPattern" index="idx">
+                    <if test="includeGlobal or idx &gt; 0">
+                        OR
+                    </if>
+                    DEF.RESOURCE_NAME_ LIKE #{wsPattern} ESCAPE '!'
+                </foreach>
+            )
+        </if>
+    </sql>
+
 </mapper>
